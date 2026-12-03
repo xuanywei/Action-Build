@@ -837,18 +837,16 @@ jobs:
           python3 - <<'PY'
           import re
           from pathlib import Path
-          path = next(p for p in (
-              Path("drivers/kernelsu/ksu_main.c"),
-              Path("drivers/kernelsu/core/init.c"),
-          ) if p.exists())
+          roots = [Path("drivers/kernelsu"), Path("KernelSU/kernel")]
+          files = [p for root in roots if root.exists() for p in root.rglob("*.c")]
+          path = next(p for p in files if re.search(r"kernelsu_init\s*\(\s*void\s*\)", p.read_text(errors="replace")))
           text = path.read_text()
-          print(f"target {path} bytes {len(text)}")
+          print(f"target {path}")
           if "kobject_del(&THIS_MODULE->mkobj.kobj)" in text:
               print("sysfs hide already present")
               raise SystemExit(0)
-          match = re.search(r"\n(?:int|void) __init kernelsu_init\(void\)\n\{", text)
+          match = re.search(r"kernelsu_init\s*\(\s*void\s*\)\s*\{", text)
           if not match:
-              print(text[-1200:])
               raise SystemExit("未找到 kernelsu_init")
           start = match.end()
           depth = 1
@@ -859,20 +857,20 @@ jobs:
               elif text[i] == "}":
                   depth -= 1
               i += 1
-          body = text[start:i-1]
+          body = text[start:i - 1]
           ret = body.rfind("return 0;")
           if ret < 0:
-              print(body[-1200:])
+              print(body[-800:])
               raise SystemExit("kernelsu_init 中没有 return 0")
           body = (
               body[:ret]
               + "#ifndef CONFIG_KSU_DEBUG\n"
-              + "    if (THIS_MODULE && THIS_MODULE->mkobj.kobj.state_in_sysfs)\n"
-              + "        kobject_del(&THIS_MODULE->mkobj.kobj);\n"
-              + "#endif\n    "
+              + "\tif (THIS_MODULE && THIS_MODULE->mkobj.kobj.state_in_sysfs)\n"
+              + "\t\tkobject_del(&THIS_MODULE->mkobj.kobj);\n"
+              + "#endif\n\t"
               + body[ret:]
           )
-          path.write_text(text[:start] + body + text[i-1:])
+          path.write_text(text[:start] + body + text[i - 1:])
           print(f"patched {path}")
           PY
           source $REJ_CHECKER
