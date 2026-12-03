@@ -836,23 +836,26 @@ jobs:
           echo "隐藏内置 KernelSU 的 sysfs 目录"
           python3 - <<'PY'
           from pathlib import Path
-          path = Path("drivers/kernelsu/core/init.c")
+          path = next(p for p in (
+              Path("drivers/kernelsu/ksu_main.c"),
+              Path("drivers/kernelsu/core/init.c"),
+          ) if p.exists())
           text = path.read_text()
-          old = """#ifdef MODULE
-          #ifndef CONFIG_KSU_DEBUG
-              kobject_del(&THIS_MODULE->mkobj.kobj);
-          #endif
-          #endif
-              return 0;
-          """
-          new = """#ifndef CONFIG_KSU_DEBUG
-              kobject_del(&THIS_MODULE->mkobj.kobj);
-          #endif
-              return 0;
-          """
-          if old not in text:
-              raise SystemExit("kernelsu init.c 中未找到 sysfs 删除片段")
-          path.write_text(text.replace(old, new, 1))
+          needle = "    return 0;\n}\n"
+          insert = (
+              "#ifndef CONFIG_KSU_DEBUG\n"
+              "    if (THIS_MODULE && THIS_MODULE->mkobj.kobj.state_in_sysfs)\n"
+              "        kobject_del(&THIS_MODULE->mkobj.kobj);\n"
+              "#endif\n"
+              "    return 0;\n}\n"
+          )
+          if "kobject_del(&THIS_MODULE->mkobj.kobj)" in text:
+              print(f"sysfs hide already present in {path}")
+          elif needle not in text:
+              raise SystemExit(f"未找到初始化返回点: {path}")
+          else:
+              path.write_text(text.replace(needle, insert, 1))
+              print(f"patched {path}")
           PY
           source $REJ_CHECKER
           check_rejects .
