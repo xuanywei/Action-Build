@@ -833,46 +833,62 @@ jobs:
             echo "susfs_patch完成"
           fi
 
-          echo "隐藏内置 KernelSU 的 sysfs 目录"
+          echo "移除内置 KernelSU 的 sysfs kobject"
           python3 - <<'PY'
-          import re
           from pathlib import Path
-          roots = [Path("drivers/kernelsu"), Path("KernelSU/kernel")]
-          files = [p for root in roots if root.exists() for p in root.rglob("*.c")]
-          path = next(p for p in files if re.search(r"kernelsu_init\s*\(\s*void\s*\)", p.read_text(errors="replace")))
+
+          path = Path("drivers/kernelsu/core/boot.c")
+          if not path.is_file():
+              raise SystemExit(f"找不到预期的 SukiSU 初始化文件: {path}")
+
           text = path.read_text()
-          print(f"target {path}")
-          if "kobject_del(&THIS_MODULE->mkobj.kobj)" in text:
-              print("sysfs hide already present")
-              raise SystemExit(0)
-          match = re.search(r"kernelsu_init\s*\(\s*void\s*\)\s*\{", text)
-          if not match:
-              raise SystemExit("未找到 kernelsu_init")
-          start = match.end()
-          depth = 1
-          i = start
-          while i < len(text) and depth:
-              if text[i] == "{":
-                  depth += 1
-              elif text[i] == "}":
-                  depth -= 1
-              i += 1
-          body = text[start:i - 1]
-          ret = body.rfind("return 0;")
-          if ret < 0:
-              print(body[-800:])
-              raise SystemExit("kernelsu_init 中没有 return 0")
-          body = (
-              body[:ret]
-              + "#ifndef CONFIG_KSU_DEBUG\n"
-              + "\tif (THIS_MODULE && THIS_MODULE->mkobj.kobj.state_in_sysfs)\n"
-              + "\t\tkobject_del(&THIS_MODULE->mkobj.kobj);\n"
-              + "#endif\n\t"
-              + body[ret:]
+          anchor = "\tksu_lsm_hook_init();\n\treturn 0;\n}"
+          if text.count(anchor) != 1:
+              raise SystemExit(
+                  f"{path}: 预期的 kernelsu_init 结束锚点数量为 1，实际为 {text.count(anchor)}"
+              )
+          if 'kset_find_obj(module_kset, "kernelsu")' in text:
+              raise SystemExit("sysfs 移除补丁已存在，拒绝重复应用")
+
+          includes = "#include <linux/kobject.h>\n#include <linux/module.h>\n"
+          if "#include <linux/kobject.h>" not in text:
+              marker = "*/\n"
+              if text.count(marker) < 1:
+                  raise SystemExit(f"{path}: 无法定位 SPDX 注释结束位置")
+              text = text.replace(marker, marker + "\n" + includes, 1)
+
+          patch = (
+              "\tksu_lsm_hook_init();\n"
+              "#ifndef MODULE\n"
+              "#ifdef CONFIG_SYSFS\n"
+              "\t{\n"
+              "\t\tstruct kobject *ksu_kobj = NULL;\n"
+              "\n"
+              "\t\tif (module_kset)\n"
+              "\t\t\tksu_kobj = kset_find_obj(module_kset, \"kernelsu\");\n"
+              "\t\tif (ksu_kobj) {\n"
+              "\t\t\tkobject_del(ksu_kobj);\n"
+              "\t\t\tkobject_put(ksu_kobj);\n"
+              "\t\t\tpr_info(\"KernelSU: removed /sys/module/kernelsu\\n\");\n"
+              "\t\t} else {\n"
+              "\t\t\tpr_warn(\"KernelSU: /sys/module/kernelsu kobject not found\\n\");\n"
+              "\t\t}\n"
+              "\t}\n"
+              "#endif\n"
+              "#endif\n"
+              "\treturn 0;\n"
+              "}"
           )
-          path.write_text(text[:start] + body + text[i - 1:])
-          print(f"patched {path}")
+          text = text.replace(anchor, patch, 1)
+          if 'kset_find_obj(module_kset, "kernelsu")' not in text:
+              raise SystemExit("补丁后校验失败：查找代码不存在")
+          if text.count("kobject_del(ksu_kobj);") != 1:
+              raise SystemExit("补丁后校验失败：kobject_del 数量异常")
+          path.write_text(text)
+          print(f"PATCH_APPLIED={path}")
+          print("PATCH_CHECK=kset_find_obj(module_kset, kernelsu) -> kobject_del -> kobject_put")
           PY
+          grep -n -A16 -B3 'kset_find_obj(module_kset, "kernelsu")' drivers/kernelsu/core/boot.c
           source $REJ_CHECKER
           check_rejects .
 
