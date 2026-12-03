@@ -832,6 +832,28 @@ jobs:
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" revert "$PWD" || echo "::warning::SusfsCompat revert 失败"
             echo "susfs_patch完成"
           fi
+
+          echo "隐藏内置 KernelSU 的 sysfs 目录"
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("drivers/kernelsu/core/init.c")
+          text = path.read_text()
+          old = """#ifdef MODULE
+          #ifndef CONFIG_KSU_DEBUG
+              kobject_del(&THIS_MODULE->mkobj.kobj);
+          #endif
+          #endif
+              return 0;
+          """
+          new = """#ifndef CONFIG_KSU_DEBUG
+              kobject_del(&THIS_MODULE->mkobj.kobj);
+          #endif
+              return 0;
+          """
+          if old not in text:
+              raise SystemExit("kernelsu init.c 中未找到 sysfs 删除片段")
+          path.write_text(text.replace(old, new, 1))
+          PY
           source $REJ_CHECKER
           check_rejects .
 
